@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>KLEPON LONCAT ADVENTURE</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            margin: 0;
+            padding: 0;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #121212;
+            font-family: 'Comic Sans MS', 'Chalkboard SE', 'Fredoka One', cursive, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            max-width: 450px;
+            max-height: 800px;
+            background-color: #fcfcf9;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+            overflow: hidden;
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Setup resolution
+const WIDTH = 450;
+const HEIGHT = 800;
+canvas.width = WIDTH;
+canvas.height = HEIGHT;
+
+// States
+const STATES = { MENU: 'MENU', PLAYING: 'PLAYING', GAMEOVER: 'GAMEOVER' };
+let currentState = STATES.MENU;
+
+// Game Vars
+let score = 0;
+let heightMeters = 0;
+let cameraY = 0;
+let keys = {};
+let touchLeft = false;
+let touchRight = false;
+let touchShoot = false;
+
+// Player (Klepon)
+const player = {
+    x: WIDTH / 2 - 20,
+    y: 600,
+    width: 40,
+    height: 40,
+    vx: 0,
+    vy: 0,
+    gravity: 0.4,
+    jumpForce: -12,
+    speed: 6,
+    health: 3,
+    maxHealth: 3,
+    shield: false,
+    doubleShoot: false,
+    squish: 1,
+    facing: 'right'
+};
+
+// Game Object Arrays
+let platforms = [];
+let enemies = [];
+let projectiles = [];
+let powerups = [];
+let particles = [];
+
+// Touch UI Buttons bounding boxes
+const btnLeft = { x: 30, y: 710, w: 90, h: 50 };
+const btnRight = { x: 135, y: 710, w: 90, h: 50 };
+const btnShoot = { x: 290, y: 710, w: 130, h: 50 };
+
+// Helper: Grid Background Pattern
+function drawGridBackground() {
+    ctx.fillStyle = '#fcfcf9';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    
+    ctx.strokeStyle = '#e2e2d8';
+    ctx.lineWidth = 1;
+
+    const gridSize = 30;
+    const offsetY = cameraY % gridSize;
+
+    for (let x = 0; x <= WIDTH; x += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, HEIGHT);
+        ctx.stroke();
+    }
+    for (let y = offsetY; y <= HEIGHT; y += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(WIDTH, y);
+        ctx.stroke();
+    }
+}
+
+// Particle Effect
+function createParticles(x, y, color, count = 8) {
+    for (let i = 0; i < count; i++) {
+        particles.push({
+            x: x,
+            y: y,
+            vx: (Math.random() - 0.5) * 6,
+            vy: (Math.random() - 0.5) * 6,
+            size: Math.random() * 5 + 2,
+            color: color,
+            life: 20
+        });
+    }
+}
+
+function updateParticles() {
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life--;
+        if (p.life <= 0) particles.splice(i, 1);
+    }
+}
+
+function drawParticles() {
+    particles.forEach(p => {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y - cameraY, p.size, 0, Math.PI * 2);
+        ctx.fill();
+    });
+}
+
+// Platform Generator
+function initPlatforms() {
+    platforms = [];
+    // Base platform
+    platforms.push({ x: WIDTH/2 - 50, y: 700, width: 100, height: 20, type: 'normal' });
+
+    let currentY = 620;
+    while (currentY > -2000) {
+        let px = Math.random() * (WIDTH - 100);
+        let ptype = 'normal';
+        let r = Math.random();
+        if (r < 0.2) ptype = 'moving';
+        else if (r < 0.35) ptype = 'fragile';
+
+        platforms.push({
+            x: px,
+            y: currentY,
+            width: 90,
+            height: 20,
+            type: ptype,
+            vx: ptype === 'moving' ? (Math.random() > 0.5 ? 2 : -2) : 0,
+            broken: false
+        });
+
+        // Spawn Power-up occasionally
+        if (Math.random() < 0.12) {
+            let pType = Math.random() < 0.5 ? 'shield' : 'superjump';
+            powerups.push({ x: px + 35, y: currentY - 30, type: pType, collected: false });
+        }
+
+        // Spawn Enemy occasionally
+        if (Math.random() < 0.15 && ptype === 'normal') {
+            enemies.push({
+                x: px + 20,
+                y: currentY - 35,
+                width: 35,
+                height: 35,
+                vx: 1.5,
+                startX: px,
+                range: 60
+            });
+        }
+
+        currentY -= (Math.random() * 50 + 60);
+    }
+}
+
+function generateUpperPlatforms() {
+    let highestY = Math.min(...platforms.map(p => p.y));
+    while (highestY > cameraY - 1000) {
+        highestY -= (Math.random() * 50 + 60);
+        let px = Math.random() * (WIDTH - 100);
+        let ptype = 'normal';
+        let r = Math.random();
+        if (r < 0.25) ptype = 'moving';
+        else if (r < 0.4) ptype = 'fragile';
+
+        platforms.push({
+            x: px,
+            y: highestY,
+            width: 90,
+            height: 20,
+            type: ptype,
+            vx: ptype === 'moving' ? (Math.random() > 0.5 ? 2.5 : -2.5) : 0,
+            broken: false
+        });
+
+        if (Math.random() < 0.15) {
+            let pType = Math.random() < 0.5 ? 'shield' : 'superjump';
+            powerups.push({ x: px + 35, y: highestY - 30, type: pType, collected: false });
+        }
+
+        if (Math.random() < 0.2) {
+            enemies.push({
+                x: px + 20,
+                y: highestY - 35,
+                width: 35,
+                height: 35,
+                vx: 2,
+                startX: px,
+                range: 60
+            });
+        }
+    }
+}
+
+// Reset Game
+function resetGame() {
+    score = 0;
+    heightMeters = 0;
+    cameraY = 0;
+    player.x = WIDTH / 2 - 20;
+    player.y = 600;
+    player.vx = 0;
+    player.vy = 0;
+    player.health = 3;
+    player.shield = false;
+    projectiles = [];
+    enemies = [];
+    powerups = [];
+    particles = [];
+    initPlatforms();
+}
+
+// Controls Handling
+window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (e.code === 'Space' && currentState === STATES.PLAYING) {
+        shootProjectile();
+    }
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// Touch Control logic
+function handleTouch(e) {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+
+    touchLeft = false;
+    touchRight = false;
+    let newShoot = false;
+
+    for (let i = 0; i < e.touches.length; i++) {
+        let touch = e.touches[i];
+        let tx = (touch.clientX - rect.left) * scaleX;
+        let ty = (touch.clientY - rect.top) * scaleY;
+
+        if (currentState === STATES.MENU) {
+            currentState = STATES.PLAYING;
+            resetGame();
+            return;
+        } else if (currentState === STATES.GAMEOVER) {
+            currentState = STATES.PLAYING;
+            resetGame();
+            return;
+        }
+
+        // Gameplay Buttons
+        if (tx >= btnLeft.x && tx <= btnLeft.x + btnLeft.w && ty >= btnLeft.y && ty <= btnLeft.y + btnLeft.h) {
+            touchLeft = true;
+        }
+        if (tx >= btnRight.x && tx <= btnRight.x + btnRight.w && ty >= btnRight.y && ty <= btnRight.y + btnRight.h) {
+            touchRight = true;
+        }
+        if (tx >= btnShoot.x && tx <= btnShoot.x + btnShoot.w && ty >= btnShoot.y && ty <= btnShoot.y + btnShoot.h) {
+            newShoot = true;
+        }
+    }
+
+    if (newShoot && !touchShoot && currentState === STATES.PLAYING) {
+        shootProjectile();
+    }
+    touchShoot = newShoot;
+}
+
+canvas.addEventListener('touchstart', handleTouch, { passive: false });
+canvas.addEventListener('touchmove', handleTouch, { passive: false });
+canvas.addEventListener('touchend', handleTouch, { passive: false });
+
+// Shooting Mechanic
+function shootProjectile() {
+    projectiles.push({
+        x: player.x + player.width / 2 - 4,
+        y: player.y,
+        width: 8,
+        height: 14,
+        vy: -14
+    });
+}
+
+// UPDATE GAME LOGIC
+function update() {
+    if (currentState !== STATES.PLAYING) return;
+
+    // Player horizontal controls
+    if (keys['ArrowLeft'] || keys['KeyA'] || touchLeft) {
+        player.vx = -player.speed;
+        player.facing = 'left';
+    } else if (keys['ArrowRight'] || keys['KeyD'] || touchRight) {
+        player.vx = player.speed;
+        player.facing = 'right';
+    } else {
+        player.vx *= 0.8;
+    }
+
+    player.x += player.vx;
+
+    // Wrap around screen sides
+    if (player.x < -player.width) player.x = WIDTH;
+    if (player.x > WIDTH) player.x = -player.width;
+
+    // Apply gravity
+    player.vy += player.gravity;
+    player.y += player.vy;
+
+    // Squish animation recovery
+    player.squish += (1 - player.squish) * 0.2;
+
+    // Camera follow player going up
+    if (player.y - cameraY < HEIGHT * 0.4) {
+        let diff = (HEIGHT * 0.4) - (player.y - cameraY);
+        cameraY -= diff;
+        score += Math.floor(diff);
+        heightMeters = Math.floor(score / 20);
+    }
+
+    // Platforms logic & collision
+    platforms.forEach(p => {
+        if (p.type === 'moving') {
+            p.x += p.vx;
+            if (p.x <= 0 || p.x + p.width >= WIDTH) p.vx *= -1;
+        }
+
+        // Landing collision check (only while falling)
+        if (player.vy > 0 &&
+            player.x + player.width * 0.8 > p.x &&
+            player.x + player.width * 0.2 < p.x + p.width &&
+            player.y + player.height >= p.y &&
+            player.y + player.height <= p.y + p.height + player.vy) {
+            
+            if (p.type === 'fragile') {
+                p.broken = true;
+                createParticles(p.x + p.width/2, p.y, '#c0a080', 10);
+            } else {
+                player.vy = player.jumpForce;
+                player.squish = 0.6; // Squish effect
+                createParticles(player.x + player.width/2, player.y + player.height, '#7ec850', 5);
+            }
+        }
+    });
+
+    // Remove broken platforms
+    platforms = platforms.filter(p => !p.broken);
+
+    // Power-ups pickup
+    powerups.forEach(pow => {
+        if (!pow.collected &&
+            player.x < pow.x + 20 &&
+            player.x + player.width > pow.x &&
+            player.y < pow.y + 20 &&
+            player.y + player.height > pow.y) {
+            
+            pow.collected = true;
+            if (pow.type === 'superjump') {
+                player.vy = player.jumpForce * 1.6;
+                createParticles(player.x, player.y, '#ffd700', 15);
+            } else if (pow.type === 'shield') {
+                player.shield = true;
+                createParticles(player.x, player.y, '#00bfff', 12);
+            }
+        }
+    });
+
+    // Projectiles Movement & Enemy Hit Check
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+        let proj = projectiles[i];
+        proj.y += proj.vy;
+
+        // Check enemy hit
+        for (let j = enemies.length - 1; j >= 0; j--) {
+            let en = enemies[j];
+            if (proj.x < en.x + en.width &&
+                proj.x + proj.width > en.x &&
+                proj.y < en.y + en.height &&
+                proj.y + proj.height > en.y) {
+                
+                createParticles(en.x + en.width/2, en.y + en.height/2, '#ff6347', 12);
+                enemies.splice(j, 1);
+                projectiles.splice(i, 1);
+                score += 100;
+                break;
+            }
+        }
+
+        // Out of screen bounds
+        if (proj && proj.y < cameraY - 50) projectiles.splice(i, 1);
+    }
+
+    // Enemies movement & Player hit check
+    enemies.forEach((en, idx) => {
+        en.x += en.vx;
+        if (en.x < en.startX || en.x > en.startX + en.range) en.vx *= -1;
+
+        // Player collision
+        if (player.x < en.x + en.width &&
+            player.x + player.width > en.x &&
+            player.y < en.y + en.height &&
+            player.y + player.height > en.y) {
+            
+            if (player.shield) {
+                player.shield = false;
+                enemies.splice(idx, 1);
+                createParticles(en.x, en.y, '#00bfff', 15);
+            } else {
+                player.health--;
+                enemies.splice(idx, 1);
+                createParticles(player.x, player.y, '#ff0000', 15);
+                player.vy = -8; // Knockback
+                if (player.health <= 0) currentState = STATES.GAMEOVER;
+            }
+        }
+    });
+
+    // Fall Off Game Over
+    if (player.y - cameraY > HEIGHT + 100) {
+        currentState = STATES.GAMEOVER;
+    }
+
+    // Dynamic Level Generation & Cleanup
+    generateUpperPlatforms();
+    updateParticles();
+}
+
+// DRAW VISUALS
+function draw() {
+    drawGridBackground();
+
+    if (currentState === STATES.MENU) {
+        drawStartScreen();
+        return;
+    }
+
+    ctx.save();
+
+    // Draw Platforms
+    platforms.forEach(p => {
+        let renderY = p.y - cameraY;
+        if (renderY > -50 && renderY < HEIGHT + 50) {
+            ctx.fillStyle = p.type === 'moving' ? '#5eb230' : (p.type === 'fragile' ? '#d08848' : '#7ec850');
+            ctx.strokeStyle = '#2d5a1e';
+            ctx.lineWidth = 3;
+
+            ctx.beginPath();
+            ctx.roundRect(p.x, renderY, p.width, p.height, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            // Hand-drawn style lines inside platform
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+            ctx.lineWidth = 2;
+            ctx.moveTo(p.x + 10, renderY + 5);
+            ctx.lineTo(p.x + p.width - 10, renderY + 5);
+            ctx.stroke();
+        }
+    });
+
+    // Draw Power-ups
+    powerups.forEach(pow => {
+        if (!pow.collected) {
+            let renderY = pow.y - cameraY;
+            ctx.beginPath();
+            ctx.arc(pow.x + 10, renderY + 10, 12, 0, Math.PI * 2);
+            ctx.fillStyle = pow.type === 'shield' ? '#00bfff' : '#ffd700';
+            ctx.fill();
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 12px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(pow.type === 'shield' ? 'S' : 'J', pow.x + 10, renderY + 14);
+        }
+    });
+
+    // Draw Enemies (Orange Cute Monsters)
+    enemies.forEach(en => {
+        let renderY = en.y - cameraY;
+        if (renderY > -50 && renderY < HEIGHT + 50) {
+            ctx.fillStyle = '#ff6b35';
+            ctx.strokeStyle = '#2b1810';
+            ctx.lineWidth = 3;
+
+            ctx.beginPath();
+            ctx.roundRect(en.x, renderY, en.width, en.height, 10);
+            ctx.fill();
+            ctx.stroke();
+
+            // Eyes & Monster features
+            ctx.fillStyle = '#fff';
+            ctx.beginPath();
+            ctx.arc(en.x + 10, renderY + 12, 5, 0, Math.PI*2);
+            ctx.arc(en.x + 25, renderY + 12, 5, 0, Math.PI*2);
+            ctx.fill();
+
+            ctx.fillStyle = '#000';
+            ctx.beginPath();
+            ctx.arc(en.x + 10, renderY + 12, 2, 0, Math.PI*2);
+            ctx.arc(en.x + 25, renderY + 12, 2, 0, Math.PI*2);
+            ctx.fill();
+
+            // Angry Mouth
+            ctx.beginPath();
+            ctx.moveTo(en.x + 10, renderY + 25);
+            ctx.lineTo(en.x + 25, renderY + 22);
+            ctx.strokeStyle = '#000';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+    });
+
+    // Draw Projectiles
+    ctx.fillStyle = '#ff4500';
+    projectiles.forEach(proj => {
+        let renderY = proj.y - cameraY;
+        ctx.beginPath();
+        ctx.arc(proj.x + 4, renderY + 7, 5, 0, Math.PI*2);
+        ctx.fill();
+    });
+
+    // Draw Player (Klepon)
+    let pRenderY = player.y - cameraY;
+    ctx.save();
+    ctx.translate(player.x + player.width / 2, pRenderY + player.height / 2);
+    ctx.scale(1, player.squish); // Apply jump bounce deformation
+
+    // Main Klepon Body (Green Round)
+    ctx.fillStyle = '#8ac926';
+    ctx.strokeStyle = '#2b580c';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, player.width / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Coconut Flakes Texture (Small White Dots)
+    ctx.fillStyle = '#ffffff';
+    const dots = [
+        {x: -10, y: -10}, {x: 8, y: -12}, {x: -12, y: 5},
+        {x: 12, y: 8}, {x: 0, y: 14}, {x: -3, y: -15}
+    ];
+    dots.forEach(d => {
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 2, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    // Face Details
+    ctx.fillStyle = '#111';
+    let eyeOffsetX = player.facing === 'right' ? 3 : -3;
+
+    // Eyes
+    ctx.beginPath();
+    ctx.arc(-6 + eyeOffsetX, -2, 3, 0, Math.PI * 2);
+    ctx.arc(6 + eyeOffsetX, -2, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cute Smile Mouth
+    ctx.beginPath();
+    ctx.arc(eyeOffsetX, 4, 4, 0, Math.PI);
+    ctx.strokeStyle = '#111';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Shield Aura
+    if (player.shield) {
+        ctx.beginPath();
+        ctx.arc(0, 0, player.width / 2 + 8, 0, Math.PI * 2);
+        ctx.strokeStyle = '#00bfff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Particles
+    drawParticles();
+
+    ctx.restore();
+
+    // HUD Display
+    drawHUD();
+
+    // Mobile UI Buttons
+    drawControls();
+
+    if (currentState === STATES.GAMEOVER) {
+        drawGameOverScreen();
+    }
+}
+
+// HUD Rendering
+function drawHUD() {
+    ctx.fillStyle = '#111';
+    ctx.font = '900 20px "Comic Sans MS", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Score: ${score}`, 20, 40);
+    ctx.fillText(`Height: ${heightMeters}m`, 20, 68);
+
+    // Health Hearts
+    let hearts = '';
+    for (let i = 0; i < player.health; i++) hearts += '❤️';
+    ctx.font = '18px Arial';
+    ctx.fillText(hearts, WIDTH - 110, 40);
+}
+
+// On-screen Mobile Controls
+function drawControls() {
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#1d4ed8';
+
+    // Left Button
+    ctx.fillStyle = touchLeft ? '#3b82f6' : '#60a5fa';
+    ctx.beginPath();
+    ctx.roundRect(btnLeft.x, btnLeft.y, btnLeft.w, btnLeft.h, 12);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 24px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('←', btnLeft.x + btnLeft.w/2, btnLeft.y + 33);
+
+    // Right Button
+    ctx.fillStyle = touchRight ? '#3b82f6' : '#60a5fa';
+    ctx.beginPath();
+    ctx.roundRect(btnRight.x, btnRight.y, btnRight.w, btnRight.h, 12);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.fillText('→', btnRight.x + btnRight.w/2, btnRight.y + 33);
+
+    // Shoot Button
+    ctx.fillStyle = touchShoot ? '#dc2626' : '#ef4444';
+    ctx.strokeStyle = '#991b1b';
+    ctx.beginPath();
+    ctx.roundRect(btnShoot.x, btnShoot.y, btnShoot.w, btnShoot.h, 12);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 16px "Comic Sans MS", sans-serif';
+    ctx.fillText('SHOOT', btnShoot.x + btnShoot.w/2, btnShoot.y + 32);
+}
+
+// Start Screen (Matches exact layout specification)
+function drawStartScreen() {
+    ctx.textAlign = 'center';
+
+    // Logo Area
+    ctx.fillStyle = '#6bb024';
+    ctx.font = '900 42px "Comic Sans MS", cursive, sans-serif';
+    ctx.fillText('klepon', 160, 180);
+    ctx.fillText('loncat', 160, 225);
+
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = '900 36px "Comic Sans MS", cursive, sans-serif';
+    ctx.fillText('ADVENTURE', 180, 270);
+
+    // Decorative Klepon Logo Character
+    ctx.fillStyle = '#8ac926';
+    ctx.strokeStyle = '#2b580c';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(310, 180, 32, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    
+    // Klepon Eyes & Smile
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc(302, 175, 3, 0, Math.PI * 2);
+    ctx.arc(318, 175, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(310, 182, 5, 0, Math.PI);
+    ctx.stroke();
+
+    // TAP TO START
+    ctx.fillStyle = '#1e3a8a';
+    ctx.font = '900 28px "Comic Sans MS", sans-serif';
+    ctx.fillText('TAP TO START', WIDTH / 2, 430);
+
+    // Instructions
+    ctx.fillStyle = '#4b5563';
+    ctx.font = '14px "Comic Sans MS", sans-serif';
+    ctx.fillText('Move left/right : ← / →', WIDTH / 2, 530);
+    ctx.fillText('SPACE : Shoot', WIDTH / 2, 555);
+    ctx.fillText('TAP LEFT/RIGHT : Move', WIDTH / 2, 580);
+    ctx.fillText('TAP : Shoot', WIDTH / 2, 605);
+
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 13px "Comic Sans MS", sans-serif';
+    ctx.fillText('Jump on platforms to go higher!', WIDTH / 2, 660);
+    ctx.fillText('Avoid enemies or shoot them!', WIDTH / 2, 680);
+    ctx.fillText('Collect power-ups for special abilities!', WIDTH / 2, 700);
+}
+
+// Game Over Overlay Screen
+function drawGameOverScreen() {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ef4444';
+    ctx.font = '900 42px "Comic Sans MS", sans-serif';
+    ctx.fillText('GAME OVER', WIDTH / 2, 300);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 22px "Comic Sans MS", sans-serif';
+    ctx.fillText(`SCORE: ${score}`, WIDTH / 2, 370);
+    ctx.fillText(`HEIGHT: ${heightMeters}M`, WIDTH / 2, 405);
+
+    // Play Again Button Overlay
+    ctx.fillStyle = '#22c55e';
+    ctx.strokeStyle = '#15803d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(WIDTH / 2 - 100, 480, 200, 50, 12);
+    ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 20px "Comic Sans MS", sans-serif';
+    ctx.fillText('PLAY AGAIN', WIDTH / 2, 512);
+}
+
+// Main Game Loop
+function gameLoop() {
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+// Click to start/restart handling for desktop mouse
+canvas.addEventListener('click', () => {
+    if (currentState === STATES.MENU || currentState === STATES.GAMEOVER) {
+        currentState = STATES.PLAYING;
+        resetGame();
+    }
+});
+
+// Initialize First Frame
+initPlatforms();
+gameLoop();
+</script>
+</body>
+</html>
